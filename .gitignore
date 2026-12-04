@@ -35,3 +35,18 @@ Thumbs.db
 # Local backups
 *-backup-*/
 *-backup.html
+
+
+
+
+
+# local backups and one-off patch scripts
+*.bak
+*.backup
+*.before-memory
+patch_*.py
+/index.html
+/script.js
+/style.css
+/sentiment.js
+/sentiment.css

@@ -25,6 +25,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import List
 from typing import List, Optional
 
 import uvicorn
@@ -156,6 +157,15 @@ def init_chat_database():
                 "ALTER TABLE messages ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'"
             )
 
+        conversation_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(conversations)").fetchall()
+        }
+        if "is_pinned" not in conversation_columns:
+            conn.execute(
+                "ALTER TABLE conversations ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0"
+            )
+
 
 def chat_now():
     return datetime.now(timezone.utc).isoformat()
@@ -262,12 +272,12 @@ def list_conversations(session_id: str = Query(..., min_length=8, max_length=64)
         rows = conn.execute(
             """
             SELECT c.id, c.title, c.created_at, c.updated_at,
-                   COUNT(m.id) AS message_count
+                   c.is_pinned, COUNT(m.id) AS message_count
             FROM conversations c
             LEFT JOIN messages m ON m.conversation_id = c.id
             WHERE c.session_id = ?
             GROUP BY c.id
-            ORDER BY c.updated_at DESC
+            ORDER BY c.is_pinned DESC, c.updated_at DESC
             """,
             (session_id,),
         ).fetchall()
@@ -288,6 +298,78 @@ def conversation_messages(
 def new_conversation(session_id: str = Query(..., min_length=8, max_length=64)):
     conversation_id = create_conversation(session_id, "New conversation")
     return {"conversation_id": conversation_id, "title": "New conversation"}
+
+
+@app.patch("/api/conversations/{conversation_id}/pin")
+def pin_conversation(
+    conversation_id: str,
+    session_id: str = Query(..., min_length=8, max_length=64),
+    is_pinned: bool = Query(...),
+):
+    with get_chat_db() as conn:
+        row = conn.execute(
+            "SELECT id FROM conversations WHERE id = ? AND session_id = ?",
+            (conversation_id, session_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Conversation not found.")
+
+        conn.execute(
+            "UPDATE conversations SET is_pinned = ? WHERE id = ? AND session_id = ?",
+            (1 if is_pinned else 0, conversation_id, session_id),
+        )
+
+    return {"ok": True, "is_pinned": is_pinned}
+
+
+@app.patch("/api/conversations/{conversation_id}/rename")
+def rename_conversation(
+    conversation_id: str,
+    session_id: str = Query(..., min_length=8, max_length=64),
+    title: str = Query(..., min_length=1, max_length=100),
+):
+    clean_title = title.strip()
+    if not clean_title:
+        raise HTTPException(400, "Conversation title cannot be empty.")
+
+    with get_chat_db() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE conversations
+            SET title = ?, updated_at = ?
+            WHERE id = ? AND session_id = ?
+            """,
+            (clean_title, chat_now(), conversation_id, session_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(404, "Conversation not found.")
+
+    return {"ok": True, "title": clean_title}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(
+    conversation_id: str,
+    session_id: str = Query(..., min_length=8, max_length=64),
+):
+    with get_chat_db() as conn:
+        row = conn.execute(
+            "SELECT id FROM conversations WHERE id = ? AND session_id = ?",
+            (conversation_id, session_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Conversation not found.")
+
+        conn.execute(
+            "DELETE FROM messages WHERE conversation_id = ?",
+            (conversation_id,),
+        )
+        conn.execute(
+            "DELETE FROM conversations WHERE id = ? AND session_id = ?",
+            (conversation_id, session_id),
+        )
+
+    return {"ok": True}
 
 
 # ---- documents ---- #
@@ -459,7 +541,7 @@ def chat(req: ChatRequest):
 
     if mood:
         try:
-            sentiment_store.record(mood["label"], mood["score"])
+            sentiment_store.record(mood["label"], mood["score"], conversation_id)
         except Exception:
             log.exception("Could not store sentiment counts")
 
@@ -478,20 +560,55 @@ def chat(req: ChatRequest):
 # ---- sentiment analytics ---- #
 
 
+def verify_sentiment_access(conversation_id: str | None, session_id: str):
+    if not conversation_id:
+        return None
+    if not verify_conversation(conversation_id, session_id):
+        raise HTTPException(404, "Conversation not found.")
+    return conversation_id
+
+
 @app.get("/api/sentiment/summary")
-def sentiment_summary():
-    """Totals, counts and percentages of all analysed messages."""
-    return sentiment_store.summary()
+def sentiment_summary(
+    conversation_id: str | None = Query(None),
+    session_id: str = Query(..., min_length=8, max_length=64),
+):
+    conversation_id = verify_sentiment_access(conversation_id, session_id)
+    return sentiment_store.summary(conversation_id)
 
 
 @app.get("/api/sentiment/trends")
 def sentiment_trends(
     interval: str = Query("hour", pattern="^(5min|hour|day)$"),
     limit: int = Query(24, ge=1, le=168),
+    conversation_id: str | None = Query(None),
+    session_id: str = Query(..., min_length=8, max_length=64),
 ):
-    """Sentiment counts per time slot (5min, hour or day) for the last `limit` slots."""
-    return sentiment_store.trends(interval, limit)
+    conversation_id = verify_sentiment_access(conversation_id, session_id)
+    return sentiment_store.trends(interval, limit, conversation_id)
 
+
+# ---- classify saved messages for badges (nothing is recorded) ---- #
+import logging as _logging
+from typing import List as _List
+from pydantic import BaseModel as _BaseModel, Field as _Field
+
+
+class _SentimentTexts(_BaseModel):
+    texts: _List[str] = _Field(max_length=50)
+
+
+@app.post("/api/sentiment/analyze")
+def sentiment_analyze(req: _SentimentTexts):
+    """Classify texts with the same VADER code as the chat. Nothing is stored or counted."""
+    results = []
+    for text in req.texts:
+        try:
+            results.append(sentiment.analyze(text[:8000]))
+        except Exception:
+            _logging.getLogger("rag-chatbot").exception("Sentiment analysis failed")
+            results.append(None)
+    return {"results": results}
 
 if __name__ == "__main__":
     print(f"\n  RAG Chatbot running at http://{HOST}:{PORT}  (model: {MODEL})")

@@ -130,26 +130,31 @@ def extract_pages(data: bytes) -> list[str]:
 
 def make_chunks(pages: list[str], chunk_size: int, overlap: int) -> list[tuple[str, int, int]]:
     """
-    Slide a window of `chunk_size` words (stepping by chunk_size - overlap) over the whole
-    document. Returns (text, first_page, last_page) tuples with 1-based page numbers.
+    Create chunks independently for each PDF page.
+    Each chunk retains the exact 1-based page number.
+    Chunks never cross page boundaries.
     """
-    words: list[tuple[str, int]] = []
-    for page_no, text in enumerate(pages, start=1):
-        words.extend((w, page_no) for w in text.split(" ") if w)
+    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
+        raise ValueError("Invalid chunk settings")
 
-    if not words:
-        return []
-
-    step = max(1, chunk_size - overlap)
+    step = chunk_size - overlap
     out = []
-    for start in range(0, len(words), step):
-        window = words[start:start + chunk_size]
-        if not window:
-            break
-        text = " ".join(w for w, _ in window)
-        out.append((text, window[0][1], window[-1][1]))
-        if start + chunk_size >= len(words):
-            break
+
+    for page_no, page_text in enumerate(pages, start=1):
+        words = [w for w in page_text.split() if w]
+
+        for start in range(0, len(words), step):
+            window = words[start:start + chunk_size]
+
+            if not window:
+                break
+
+            text = " ".join(window)
+            out.append((text, page_no, page_no))
+
+            if start + chunk_size >= len(words):
+                break
+
     return out
 
 

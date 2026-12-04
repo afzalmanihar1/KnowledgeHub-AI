@@ -21,6 +21,9 @@
   let trend = null;
   let inflight = false;
   let again = false;
+  let activeConversationId = localStorage.getItem("kh_active_conversation") || null;
+  let activeSessionId = localStorage.getItem("rag_session_id") || null;
+  let refreshVersion = 0;
 
   // ------------------------------------------------------------ helpers
   const css = (name, fallback) => getComputedStyle(root).getPropertyValue(name).trim() || fallback;
@@ -147,23 +150,47 @@
 
   // ------------------------------------------------------------ data loading
   async function refresh() {
-    if (inflight) { again = true; return; }   // a newer message arrived during a request: reload once more after it
+    if (inflight) { again = true; return; }
     inflight = true;
+    const version = ++refreshVersion;
+    const conversationId = activeConversationId;
+    const sessionId = activeSessionId;
     try {
       const chartsOk = ensureCharts();
+      const params = new URLSearchParams();
+      if (conversationId) params.set("conversation_id", conversationId);
+      if (sessionId) params.set("session_id", sessionId);
+      params.set("interval", interval);
+      params.set("limit", LIMITS[interval]);
+
+      const summaryParams = new URLSearchParams(params);
+      summaryParams.delete("interval");
+      summaryParams.delete("limit");
+
       const [summary, trends] = await Promise.all([
-        getJSON("/api/sentiment/summary"),
-        getJSON("/api/sentiment/trends?interval=" + interval + "&limit=" + LIMITS[interval]),
+        getJSON("/api/sentiment/summary?" + summaryParams.toString()),
+        getJSON("/api/sentiment/trends?" + params.toString()),
       ]);
+      if (version !== refreshVersion) return;
       renderSummary(summary);
       renderTrends(trends);
       setNote(chartsOk ? "" : "Charts could not load (Chart.js is loaded from the internet). The numbers above still update.");
     } catch (err) {
-      setNote("Could not load sentiment data. Retrying automatically.");
+      if (version === refreshVersion) {
+        setNote("Could not load sentiment data. Retrying automatically.");
+      }
     } finally {
       inflight = false;
       if (again) { again = false; refresh(); }
     }
+  }
+
+  function setConversation(conversationId, sessionId) {
+    activeConversationId = conversationId || null;
+    activeSessionId = sessionId || activeSessionId;
+    refreshVersion++;
+    again = false;
+    refresh();
   }
 
   // ------------------------------------------------------------ badge under user messages
@@ -203,7 +230,7 @@
     scrim.hidden = !(panel.classList.contains("open") || rail.classList.contains("open"));
   }
   function toggleInsights(open) {
-    if (open && typeof toggleRail === "function") toggleRail(false); // close the documents drawer first
+    if (open && typeof toggleRail === "function") toggleRail(false);
     panel.classList.toggle("open", open);
     $("insightsBtn").setAttribute("aria-expanded", String(open));
     syncScrim();
@@ -216,6 +243,7 @@
   $("railOpen").addEventListener("click", () => toggleInsights(false));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleInsights(false); });
   window.addEventListener("resize", () => { if (window.innerWidth > 820) toggleInsights(false); });
+
 
   // ------------------------------------------------------------ trend range + theme + polling
   $("trendRange").addEventListener("click", (e) => {
@@ -230,6 +258,6 @@
   setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
-  window.KHSentiment = { onMessage: onMessage, badge: badge, refresh: refresh };
+  window.KHSentiment = { onMessage: onMessage, badge: badge, refresh: refresh, setConversation: setConversation };
   refresh();
 })();

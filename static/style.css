@@ -640,3 +640,40 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Uploaded PDF list visibility and checkbox layout */
+.doc-list {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  width: 100%;
+  max-height: min(30vh, 250px);
+  min-height: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
+.doc-list > .doc {
+  display: grid;
+  grid-template-columns: 22px 36px minmax(0, 1fr) 30px;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+}
+
+.doc > div:nth-child(2) {
+  min-width: 0;
+}
+
+.doc-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-check {
+  flex-shrink: 0;
+  cursor: pointer;
+}

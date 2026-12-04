@@ -113,46 +113,67 @@ class SentimentStore:
 
     def _init_db(self) -> None:
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(
-                """
+            # Keep the old global table intact for backward compatibility.
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS sentiment_buckets (
-                    bucket_ts INTEGER PRIMARY KEY,           -- start of the 5-minute bucket (UTC epoch seconds)
-                    positive  INTEGER NOT NULL DEFAULT 0,
-                    negative  INTEGER NOT NULL DEFAULT 0,
-                    neutral   INTEGER NOT NULL DEFAULT 0,
-                    score_sum REAL    NOT NULL DEFAULT 0     -- sum of compound scores, for averages
+                    bucket_ts INTEGER PRIMARY KEY,
+                    positive INTEGER NOT NULL DEFAULT 0,
+                    negative INTEGER NOT NULL DEFAULT 0,
+                    neutral INTEGER NOT NULL DEFAULT 0,
+                    score_sum REAL NOT NULL DEFAULT 0
                 )
-                """
-            )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS conversation_sentiment_buckets (
+                    conversation_id TEXT NOT NULL,
+                    bucket_ts INTEGER NOT NULL,
+                    positive INTEGER NOT NULL DEFAULT 0,
+                    negative INTEGER NOT NULL DEFAULT 0,
+                    neutral INTEGER NOT NULL DEFAULT 0,
+                    score_sum REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (conversation_id, bucket_ts)
+                )
+            """)
 
-    # ---- write ---- #
-
-    def record(self, label: str, score: float, now: float | None = None) -> None:
-        """Add one analyzed message to its time bucket. Nothing else is stored."""
+    def record(
+        self, label: str, score: float, conversation_id: str,
+        now: float | None = None
+    ) -> None:
         if label not in LABELS:
             raise ValueError(f"Unknown sentiment label: {label!r}")
+        if not conversation_id:
+            raise ValueError("conversation_id is required")
         ts = int(now if now is not None else time.time())
         bucket = ts - ts % BUCKET_SECONDS
-        # `label` is checked against a fixed whitelist above, so it is safe to use as a column name.
-        sql = (
-            f"INSERT INTO sentiment_buckets (bucket_ts, {label}, score_sum) VALUES (?, 1, ?) "
-            f"ON CONFLICT(bucket_ts) DO UPDATE SET {label} = {label} + 1, score_sum = score_sum + excluded.score_sum"
-        )
+        sql = f"""
+            INSERT INTO conversation_sentiment_buckets
+                (conversation_id, bucket_ts, {label}, score_sum)
+            VALUES (?, ?, 1, ?)
+            ON CONFLICT(conversation_id, bucket_ts)
+            DO UPDATE SET
+                {label} = {label} + 1,
+                score_sum = score_sum + excluded.score_sum
+        """
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(sql, (bucket, float(score)))
+            conn.execute(sql, (conversation_id, bucket, float(score)))
 
-    # ---- read ---- #
+    def summary(self, conversation_id: str | None = None) -> dict:
+        if not conversation_id:
+            pos = neg = neu = 0
+            score_sum = 0.0
+        else:
+            with closing(self._connect()) as conn:
+                row = conn.execute("""
+                    SELECT COALESCE(SUM(positive), 0) AS p,
+                           COALESCE(SUM(negative), 0) AS n,
+                           COALESCE(SUM(neutral), 0) AS u,
+                           COALESCE(SUM(score_sum), 0) AS s
+                    FROM conversation_sentiment_buckets
+                    WHERE conversation_id = ?
+                """, (conversation_id,)).fetchone()
+            pos, neg, neu = int(row["p"]), int(row["n"]), int(row["u"])
+            score_sum = float(row["s"])
 
-    def summary(self) -> dict:
-        with closing(self._connect()) as conn:
-            row = conn.execute(
-                """
-                SELECT COALESCE(SUM(positive), 0) AS p, COALESCE(SUM(negative), 0) AS n,
-                       COALESCE(SUM(neutral), 0)  AS u, COALESCE(SUM(score_sum), 0) AS s
-                FROM sentiment_buckets
-                """
-            ).fetchone()
-        pos, neg, neu = int(row["p"]), int(row["n"]), int(row["u"])
         total = pos + neg + neu
         return {
             "total": total,
@@ -162,14 +183,13 @@ class SentimentStore:
                 "negative": _percent(neg, total),
                 "neutral": _percent(neu, total),
             },
-            "average_score": round(row["s"] / total, 4) if total else None,
+            "average_score": round(score_sum / total, 4) if total else None,
         }
 
-    def trends(self, interval: str = "hour", limit: int = 24, now: float | None = None) -> dict:
-        """
-        Counts per time slot for the last `limit` slots (the current slot included).
-        Slots with no messages are returned with zeros so the chart line is continuous.
-        """
+    def trends(
+        self, interval: str = "hour", limit: int = 24,
+        conversation_id: str | None = None, now: float | None = None
+    ) -> dict:
         if interval not in INTERVALS:
             raise ValueError(f"interval must be one of {sorted(INTERVALS)}")
         limit = max(1, min(int(limit), 500))
@@ -178,34 +198,38 @@ class SentimentStore:
         last = now_ts - now_ts % step
         first = last - (limit - 1) * step
 
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                """
-                SELECT (bucket_ts / ?) * ? AS slot,
-                       SUM(positive) AS p, SUM(negative) AS n, SUM(neutral) AS u, SUM(score_sum) AS s
-                FROM sentiment_buckets
-                WHERE bucket_ts >= ? AND bucket_ts < ?
-                GROUP BY slot
-                ORDER BY slot
-                """,
-                (step, step, first, last + step),
-            ).fetchall()
-        by_slot = {int(r["slot"]): r for r in rows}
+        rows = []
+        if conversation_id:
+            with closing(self._connect()) as conn:
+                rows = conn.execute("""
+                    SELECT (bucket_ts / ?) * ? AS slot,
+                           SUM(positive) AS p, SUM(negative) AS n,
+                           SUM(neutral) AS u, SUM(score_sum) AS s
+                    FROM conversation_sentiment_buckets
+                    WHERE conversation_id = ?
+                      AND bucket_ts >= ? AND bucket_ts < ?
+                    GROUP BY slot
+                    ORDER BY slot
+                """, (step, step, conversation_id, first, last + step)).fetchall()
 
+        by_slot = {int(r["slot"]): r for r in rows}
         points = []
         for i in range(limit):
             slot = first + i * step
-            r = by_slot.get(slot)
-            pos, neg, neu = (int(r["p"]), int(r["n"]), int(r["u"])) if r else (0, 0, 0)
-            total = pos + neg + neu
-            points.append(
-                {
-                    "bucket": _iso(slot),
-                    "positive": pos,
-                    "negative": neg,
-                    "neutral": neu,
-                    "total": total,
-                    "average_score": round(r["s"] / total, 4) if r and total else None,
-                }
+            row = by_slot.get(slot)
+            pos, neg, neu = (
+                (int(row["p"]), int(row["n"]), int(row["u"]))
+                if row else (0, 0, 0)
             )
+            total = pos + neg + neu
+            points.append({
+                "bucket": _iso(slot),
+                "positive": pos,
+                "negative": neg,
+                "neutral": neu,
+                "total": total,
+                "average_score": (
+                    round(row["s"] / total, 4) if row and total else None
+                ),
+            })
         return {"interval": interval, "limit": limit, "points": points}

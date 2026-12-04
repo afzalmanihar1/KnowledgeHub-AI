@@ -46,13 +46,68 @@ const conversationStyles = document.createElement("style");
 conversationStyles.textContent = `
   .kh-conversations { margin: 18px 0 16px; min-width: 0; }
   .kh-conversations-heading { margin: 0 0 9px; color: var(--muted, #9298a5); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  .kh-conversations-list { display: grid; gap: 5px; max-height: 210px; overflow-y: auto; }
-  .kh-conversation-item { display: block; width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
-  .kh-conversation-item:hover { background: var(--surface-2, rgba(128,128,128,.09)); }
-  .kh-conversation-item.active { background: var(--surface-2, rgba(128,128,128,.12)); border-color: var(--border, rgba(128,128,128,.2)); }
-  .kh-conversation-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
-  .kh-conversation-meta { display: block; margin-top: 3px; color: var(--muted, #9298a5); font-size: 10px; }
-  .kh-conversations-empty { margin: 0; color: var(--muted, #9298a5); font-size: 12px; line-height: 1.5; }
+  .kh-conversations-list { display: grid; gap: 2px; max-height: 320px; overflow-y: auto; min-width: 0; }
+
+  .kh-conversation-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 8px; }
+  .kh-conversation-row:hover { background: var(--surface-2, rgba(128,128,128,.08)); }
+  .kh-conversation-row.active { background: var(--surface-2, rgba(128,128,128,.12)); }
+
+  .kh-conversation-item { display: flex; align-items: center; flex: 1; min-width: 0; height: 38px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+  .kh-conversation-item:hover, .kh-conversation-item.active { background: transparent; }
+  .kh-conversation-title { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 400; }
+  .kh-conversation-pin { display: inline-flex; flex: 0 0 auto; color: var(--muted, #9298a5); }
+  .kh-conversation-pin svg { display: block; width: 13px; height: 13px; }
+  .kh-conversation-meta { display: none; }
+  .kh-conversations-empty { margin: 0; padding: 8px 10px; color: var(--muted, #9298a5); font-size: 12px; line-height: 1.5; }
+
+  .kh-conversation-menu-button { display: flex; flex: 0 0 34px; align-items: center; justify-content: center; width: 34px; height: 32px; margin-right: 3px; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; opacity: 0; transition: opacity .12s ease, background .12s ease; }
+  .kh-conversation-row:hover .kh-conversation-menu-button,
+  .kh-conversation-row:focus-within .kh-conversation-menu-button,
+  .kh-conversation-menu-button[aria-expanded="true"] { opacity: 1; }
+  .kh-conversation-menu-button:hover,
+  .kh-conversation-menu-button[aria-expanded="true"] { background: var(--surface-2, rgba(128,128,128,.14)); }
+  .kh-conversation-menu-button::before { content: ""; width: 3px; height: 3px; border-radius: 50%; background: currentColor; box-shadow: 0 -5px 0 currentColor, 0 5px 0 currentColor; }
+
+  .kh-conversation-menu {
+    position: fixed;
+    z-index: 99999;
+    top: 0;
+    left: 0;
+    right: auto;
+    width: 184px;
+    padding: 6px;
+    border: 1px solid var(--border, rgba(128,128,128,.16));
+    border-radius: 17px;
+    background: var(--surface, #fff);
+    color: var(--text, #202123);
+    box-shadow: 0 8px 28px rgba(0,0,0,.16);
+  }
+  .kh-conversation-menu[hidden] { display: none; }
+  .kh-conversation-menu-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .kh-conversation-menu-option:hover { background: var(--surface-2, rgba(128,128,128,.10)); }
+  .kh-menu-option-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; }
+  .kh-menu-option-icon svg { width: 16px; height: 16px; display: block; }
+  .kh-menu-option-label { flex: 1; }
+  .kh-menu-option-shortcut { color: var(--muted, #9298a5); font-size: 11px; }
+  .kh-conversation-menu-option.kh-delete-option,
+  .kh-conversation-menu-option.kh-delete-option .kh-menu-option-icon { color: #e11d48; }
+  .kh-conversation-row:has(.kh-conversation-menu:not([hidden])) { z-index: 101; }
+  @media (hover: none) { .kh-conversation-menu-button { opacity: 1; } }
 `;
 document.head.appendChild(conversationStyles);
 
@@ -341,14 +396,30 @@ async function refreshConversationList() {
     }
 
     data.conversations.forEach((conversation) => {
+      const item = document.createElement("div");
+      item.className = "kh-conversation-row" +
+        (conversation.id === currentConversationId ? " active" : "");
+
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "kh-conversation-item" +
-        (conversation.id === currentConversationId ? " active" : "");
-      button.innerHTML = `
-        <span class="kh-conversation-title">${escapeHtml(conversation.title || "New conversation")}</span>
-        <span class="kh-conversation-meta">${conversation.message_count} messages</span>`;
+      button.className = "kh-conversation-item";
       button.title = conversation.title || "New conversation";
+
+      const title = document.createElement("span");
+      title.className = "kh-conversation-title";
+
+      if (conversation.is_pinned) {
+        const pin = document.createElement("span");
+        pin.className = "kh-conversation-pin";
+        pin.title = "Pinned";
+        pin.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 5 5-4 1-4 4-1 5-3-3-5 5"/><path d="m9 8 7 7"/></svg>';
+        title.appendChild(pin);
+      }
+
+      const titleText = document.createElement("span");
+      titleText.textContent = conversation.title || "New conversation";
+      title.appendChild(titleText);
+      button.appendChild(title);
 
       button.addEventListener("click", async () => {
         if (state.busy) {
@@ -363,7 +434,124 @@ async function refreshConversationList() {
         }
       });
 
-      conversationList.appendChild(button);
+      const menuButton = document.createElement("button");
+      menuButton.type = "button";
+      menuButton.className = "kh-conversation-menu-button";
+      menuButton.title = "Conversation options";
+      menuButton.setAttribute("aria-label", "Conversation options");
+      menuButton.setAttribute("aria-expanded", "false");
+
+      const menu = document.createElement("div");
+      menu.className = "kh-conversation-menu";
+      menu.hidden = true;
+
+      function closeMenu() {
+        menu.hidden = true;
+        menu.remove();
+        menuButton.setAttribute("aria-expanded", "false");
+      }
+
+      function addMenuOption(label, className, iconSvg, shortcut, handler) {
+        const option = document.createElement("button");
+        option.type = "button";
+        option.className = "kh-conversation-menu-option" + (className ? " " + className : "");
+        option.setAttribute("aria-label", label);
+        option.innerHTML = `<span class="kh-menu-option-icon">${iconSvg}</span><span class="kh-menu-option-label"></span><span class="kh-menu-option-shortcut"></span>`;
+        option.querySelector(".kh-menu-option-label").textContent = label;
+        option.querySelector(".kh-menu-option-shortcut").textContent = shortcut;
+        option.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          closeMenu();
+          await handler();
+        });
+        menu.appendChild(option);
+      }
+
+      addMenuOption(conversation.is_pinned ? "Unpin" : "Pin", "", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 5 5-4 1-4 4-1 5-3-3-5 5"/><path d="m9 8 7 7"/></svg>', "P", async () => {
+        try {
+          const pinned = !Boolean(conversation.is_pinned);
+          await api(
+            `/api/conversations/${encodeURIComponent(conversation.id)}/pin?session_id=${encodeURIComponent(sessionId)}&is_pinned=${pinned}`,
+            { method: "PATCH" }
+          );
+          await refreshConversationList();
+          toast(pinned ? "Conversation pinned." : "Conversation unpinned.");
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+
+      addMenuOption("Rename", "", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m18 2 4 4L8 20l-5 1 1-5Z"/><path d="m14 6 4 4"/></svg>', "R", async () => {
+        const newTitle = window.prompt("Rename conversation:", conversation.title || "New conversation");
+        if (newTitle === null) return;
+        const cleanTitle = newTitle.trim();
+        if (!cleanTitle) {
+          toast("Conversation title cannot be empty.");
+          return;
+        }
+        try {
+          await api(
+            `/api/conversations/${encodeURIComponent(conversation.id)}/rename?session_id=${encodeURIComponent(sessionId)}&title=${encodeURIComponent(cleanTitle)}`,
+            { method: "PATCH" }
+          );
+          await refreshConversationList();
+          if (conversation.id === currentConversationId) {
+            el.chatTitle.textContent = cleanTitle;
+          }
+          toast("Conversation renamed.");
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+
+      addMenuOption("Delete", "kh-delete-option", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>', "", async () => {
+        if (!window.confirm(`Delete "${conversation.title || "New conversation"}"? This cannot be undone.`)) {
+          return;
+        }
+        try {
+          await api(
+            `/api/conversations/${encodeURIComponent(conversation.id)}?session_id=${encodeURIComponent(sessionId)}`,
+            { method: "DELETE" }
+          );
+          if (conversation.id === currentConversationId) {
+            currentConversationId = null;
+            localStorage.removeItem("kh_active_conversation");
+            localStorage.removeItem("kh_new_chat");
+            window.location.reload();
+            return;
+          }
+          await refreshConversationList();
+          toast("Conversation deleted.");
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+
+      menuButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+
+        document.querySelectorAll(".kh-conversation-menu").forEach((other) => {
+          other.hidden = true;
+          other.remove();
+        });
+        conversationList.querySelectorAll(".kh-conversation-menu-button").forEach((other) => {
+          other.setAttribute("aria-expanded", "false");
+        });
+
+        const rect = menuButton.getBoundingClientRect();
+        menu.style.position = "fixed";
+        menu.style.top = `${Math.max(8, Math.min(rect.top - 5, window.innerHeight - 150))}px`;
+        menu.style.left = `${Math.max(8, rect.right + 8)}px`;
+        menu.style.right = "auto";
+        menu.hidden = false;
+        document.body.appendChild(menu);
+        menuButton.setAttribute("aria-expanded", "true");
+      });
+
+      menu.addEventListener("click", (event) => event.stopPropagation());
+
+      item.append(button, menuButton, menu);
+      conversationList.appendChild(item);
     });
 
     return data.conversations;
@@ -374,6 +562,17 @@ async function refreshConversationList() {
   }
 }
 
+
+document.addEventListener("click", () => {
+  document.querySelectorAll(".kh-conversation-menu").forEach((menu) => {
+    menu.hidden = true;
+    menu.remove();
+  });
+  document.querySelectorAll(".kh-conversation-menu-button").forEach((button) => {
+    button.setAttribute("aria-expanded", "false");
+  });
+});
+
 async function loadConversation(conversationId) {
   const data = await api(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages?session_id=${encodeURIComponent(sessionId)}`
@@ -381,6 +580,7 @@ async function loadConversation(conversationId) {
 
   currentConversationId = conversationId;
   localStorage.setItem("kh_active_conversation", conversationId);
+  if (window.KHSentiment) window.KHSentiment.setConversation(conversationId, sessionId);
   localStorage.removeItem("kh_new_chat");
 
   state.history = [];
@@ -440,6 +640,7 @@ async function send(textOverride) {
       body: JSON.stringify({ session_id: sessionId, message: text, conversation_id: currentConversationId, history: state.history, doc_ids: selectedDocIds() }),
     });
     currentConversationId = data.conversation_id;
+    if (window.KHSentiment) window.KHSentiment.setConversation(currentConversationId, sessionId);
 
     if (currentConversationId) {
       localStorage.setItem("kh_active_conversation", currentConversationId);
@@ -467,6 +668,7 @@ function clearChat() {
   currentConversationId = null;
   localStorage.removeItem("kh_active_conversation");
   localStorage.setItem("kh_new_chat", "1");
+  if (window.KHSentiment) window.KHSentiment.setConversation(null, sessionId);
   thread = null;
   el.messages.innerHTML = "";
   el.messages.appendChild(el.emptyState);
