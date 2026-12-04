@@ -56,10 +56,36 @@ def classify(compound: float) -> str:
 
 
 def analyze(text: str) -> dict:
-    """Return {"label": "positive|negative|neutral", "score": compound in [-1, 1]}."""
+    """Return sentiment label and compound score."""
     compound = float(_get_analyzer().polarity_scores(text)["compound"])
-    return {"label": classify(compound), "score": round(compound, 4)}
+    message = text.lower().replace("?", "'")
 
+    negative_phrases = (
+        "can't understand",
+        "cannot understand",
+        "cant understand",
+        "don't understand",
+        "do not understand",
+        "not clear",
+        "confusing",
+        "confused",
+        "not helpful",
+        "doesn't help",
+        "does not help",
+        "bad explanation",
+        "frustrated",
+        "frustrating",
+        "disappointed",
+        "waste of time",
+    )
+
+    if any(phrase in message for phrase in negative_phrases):
+        compound = min(compound, -0.2)
+
+    return {
+        "label": classify(compound),
+        "score": round(compound, 4)
+    }
 
 # --------------------------------------------------------------------------- #
 # Storage (aggregate counts only)

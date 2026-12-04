@@ -29,6 +29,32 @@ const el = {
 };
 
 let thread = null; // container for messages, created on first message
+let currentConversationId = localStorage.getItem("kh_active_conversation") || null;
+
+// Add conversation history below the PDF list.
+const conversationPanel = document.createElement("section");
+conversationPanel.className = "kh-conversations";
+conversationPanel.innerHTML = `
+  <div class="kh-conversations-heading">Previous conversations</div>
+  <div class="kh-conversations-list" id="khConversationList">
+    <p class="kh-conversations-empty">Loading conversations...</p>
+  </div>`;
+el.docEmpty.insertAdjacentElement("afterend", conversationPanel);
+const conversationList = document.getElementById("khConversationList");
+
+const conversationStyles = document.createElement("style");
+conversationStyles.textContent = `
+  .kh-conversations { margin: 18px 0 16px; min-width: 0; }
+  .kh-conversations-heading { margin: 0 0 9px; color: var(--muted, #9298a5); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .kh-conversations-list { display: grid; gap: 5px; max-height: 210px; overflow-y: auto; }
+  .kh-conversation-item { display: block; width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+  .kh-conversation-item:hover { background: var(--surface-2, rgba(128,128,128,.09)); }
+  .kh-conversation-item.active { background: var(--surface-2, rgba(128,128,128,.12)); border-color: var(--border, rgba(128,128,128,.2)); }
+  .kh-conversation-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+  .kh-conversation-meta { display: block; margin-top: 3px; color: var(--muted, #9298a5); font-size: 10px; }
+  .kh-conversations-empty { margin: 0; color: var(--muted, #9298a5); font-size: 12px; line-height: 1.5; }
+`;
+document.head.appendChild(conversationStyles);
 
 // ------------------------------------------------------------------ helpers
 let toastTimer;
@@ -304,6 +330,97 @@ function setBusy(busy) {
   el.sendBtn.disabled = busy || !el.input.value.trim();
 }
 
+async function refreshConversationList() {
+  try {
+    const data = await api(`/api/conversations?session_id=${encodeURIComponent(sessionId)}`);
+    conversationList.innerHTML = "";
+
+    if (!data.conversations.length) {
+      conversationList.innerHTML = '<p class="kh-conversations-empty">No saved conversations yet.</p>';
+      return data.conversations;
+    }
+
+    data.conversations.forEach((conversation) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "kh-conversation-item" +
+        (conversation.id === currentConversationId ? " active" : "");
+      button.innerHTML = `
+        <span class="kh-conversation-title">${escapeHtml(conversation.title || "New conversation")}</span>
+        <span class="kh-conversation-meta">${conversation.message_count} messages</span>`;
+      button.title = conversation.title || "New conversation";
+
+      button.addEventListener("click", async () => {
+        if (state.busy) {
+          toast("Wait for the current answer to finish.");
+          return;
+        }
+        try {
+          await loadConversation(conversation.id);
+          toggleRail(false);
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+
+      conversationList.appendChild(button);
+    });
+
+    return data.conversations;
+  } catch (error) {
+    conversationList.innerHTML = '<p class="kh-conversations-empty">Could not load conversations.</p>';
+    console.error("Conversation list failed:", error);
+    return [];
+  }
+}
+
+async function loadConversation(conversationId) {
+  const data = await api(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages?session_id=${encodeURIComponent(sessionId)}`
+  );
+
+  currentConversationId = conversationId;
+  localStorage.setItem("kh_active_conversation", conversationId);
+  localStorage.removeItem("kh_new_chat");
+
+  state.history = [];
+  thread = null;
+  el.messages.innerHTML = "";
+  el.chatTitle.textContent = "Conversation";
+
+  const conversations = await refreshConversationList();
+  const selected = conversations.find((item) => item.id === conversationId);
+  if (selected) {
+    el.chatTitle.textContent = selected.title || "Conversation";
+  }
+
+  let lastQuestion = "";
+
+  data.messages.forEach((message) => {
+    state.history.push({
+      role: message.role,
+      content: message.content
+    });
+
+    if (message.role === "user") {
+      lastQuestion = message.content;
+      addUserMessage(message.content);
+    } else {
+      const node = document.createElement("div");
+      node.className = "msg bot";
+      ensureThread().appendChild(node);
+      fillBotMessage(node, message.content, message.sources || [], lastQuestion);
+    }
+  });
+
+  if (!data.messages.length) {
+    thread = null;
+    el.messages.appendChild(el.emptyState);
+  }
+
+  scrollToBottom();
+}
+
 async function send(textOverride) {
   const text = (textOverride ?? el.input.value).trim();
   if (!text || state.busy) return;
@@ -320,10 +437,22 @@ async function send(textOverride) {
     const data = await api("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, message: text, history: state.history, doc_ids: selectedDocIds() }),
+      body: JSON.stringify({ session_id: sessionId, message: text, conversation_id: currentConversationId, history: state.history, doc_ids: selectedDocIds() }),
     });
-    state.history.push({ role: "user", content: text }, { role: "assistant", content: data.answer });
+    currentConversationId = data.conversation_id;
+
+    if (currentConversationId) {
+      localStorage.setItem("kh_active_conversation", currentConversationId);
+      localStorage.removeItem("kh_new_chat");
+    }
+
+    state.history.push(
+      { role: "user", content: text },
+      { role: "assistant", content: data.answer }
+    );
+
     fillBotMessage(pending, data.answer, data.sources, text);
+    await refreshConversationList();
     if (window.KHSentiment) window.KHSentiment.onMessage(userNode, data.sentiment); // badge + dashboard refresh
   } catch (e) {
     fillBotMessage(pending, e.message || "Something went wrong. Try again.", [], text, true);
@@ -335,6 +464,9 @@ async function send(textOverride) {
 
 function clearChat() {
   state.history = [];
+  currentConversationId = null;
+  localStorage.removeItem("kh_active_conversation");
+  localStorage.setItem("kh_new_chat", "1");
   thread = null;
   el.messages.innerHTML = "";
   el.messages.appendChild(el.emptyState);
@@ -391,6 +523,26 @@ el.scrim.addEventListener("click", () => toggleRail(false));
     toast("Cannot reach the server. Is it running?");
   }
   await loadDocs();
+
+  const conversations = await refreshConversationList();
+  const explicitlyNewChat = localStorage.getItem("kh_new_chat") === "1";
+  const savedConversationId = localStorage.getItem("kh_active_conversation");
+
+  if (!explicitlyNewChat) {
+    const conversationToRestore =
+      conversations.find((item) => item.id === savedConversationId) || conversations[0];
+
+    if (conversationToRestore) {
+      try {
+        await loadConversation(conversationToRestore.id);
+      } catch (error) {
+        console.error("Could not restore conversation:", error);
+        localStorage.removeItem("kh_active_conversation");
+        toast("Could not restore the previous conversation.");
+      }
+    }
+  }
+
   el.input.focus();
 })();
 
