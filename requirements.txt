@@ -5,3 +5,4 @@ pypdf>=4.2
 openai>=1.40
 python-dotenv>=1.0
 pydantic>=2.6
+vaderSentiment>=3.3.2

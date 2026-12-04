@@ -1,0 +1,185 @@
+"""
+sentiment.py - sentiment analysis for chat messages.
+
+* analyze(text)          -> VADER label ("positive" / "negative" / "neutral") and compound score
+* SentimentStore         -> SQLite store that keeps ONLY anonymous counts per 5-minute time bucket
+
+Privacy: the message text, the session id and anything that identifies a user is never
+written to the database. The only things stored are counters and a running sum of scores.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+LABELS = ("positive", "negative", "neutral")
+
+# Standard VADER cut-offs for the compound score (range -1 to +1).
+POSITIVE_THRESHOLD = 0.05
+NEGATIVE_THRESHOLD = -0.05
+
+BUCKET_SECONDS = 300  # data is stored in 5-minute buckets and rolled up on request
+INTERVALS = {"5min": 300, "hour": 3600, "day": 86400}
+
+
+# --------------------------------------------------------------------------- #
+# Analysis
+# --------------------------------------------------------------------------- #
+
+_analyzer = None
+_analyzer_lock = threading.Lock()
+
+
+def _get_analyzer():
+    """Create the VADER analyzer once (it loads its word list from disk)."""
+    global _analyzer
+    if _analyzer is None:
+        with _analyzer_lock:
+            if _analyzer is None:
+                from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+
+                _analyzer = SentimentIntensityAnalyzer()
+    return _analyzer
+
+
+def classify(compound: float) -> str:
+    if compound >= POSITIVE_THRESHOLD:
+        return "positive"
+    if compound <= NEGATIVE_THRESHOLD:
+        return "negative"
+    return "neutral"
+
+
+def analyze(text: str) -> dict:
+    """Return {"label": "positive|negative|neutral", "score": compound in [-1, 1]}."""
+    compound = float(_get_analyzer().polarity_scores(text)["compound"])
+    return {"label": classify(compound), "score": round(compound, 4)}
+
+
+# --------------------------------------------------------------------------- #
+# Storage (aggregate counts only)
+# --------------------------------------------------------------------------- #
+
+
+def _iso(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _percent(part: int, total: int) -> float:
+    return round(100.0 * part / total, 1) if total else 0.0
+
+
+class SentimentStore:
+    def __init__(self, db_path: str | Path):
+        self.db_path = str(db_path)
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sentiment_buckets (
+                    bucket_ts INTEGER PRIMARY KEY,           -- start of the 5-minute bucket (UTC epoch seconds)
+                    positive  INTEGER NOT NULL DEFAULT 0,
+                    negative  INTEGER NOT NULL DEFAULT 0,
+                    neutral   INTEGER NOT NULL DEFAULT 0,
+                    score_sum REAL    NOT NULL DEFAULT 0     -- sum of compound scores, for averages
+                )
+                """
+            )
+
+    # ---- write ---- #
+
+    def record(self, label: str, score: float, now: float | None = None) -> None:
+        """Add one analyzed message to its time bucket. Nothing else is stored."""
+        if label not in LABELS:
+            raise ValueError(f"Unknown sentiment label: {label!r}")
+        ts = int(now if now is not None else time.time())
+        bucket = ts - ts % BUCKET_SECONDS
+        # `label` is checked against a fixed whitelist above, so it is safe to use as a column name.
+        sql = (
+            f"INSERT INTO sentiment_buckets (bucket_ts, {label}, score_sum) VALUES (?, 1, ?) "
+            f"ON CONFLICT(bucket_ts) DO UPDATE SET {label} = {label} + 1, score_sum = score_sum + excluded.score_sum"
+        )
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(sql, (bucket, float(score)))
+
+    # ---- read ---- #
+
+    def summary(self) -> dict:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(positive), 0) AS p, COALESCE(SUM(negative), 0) AS n,
+                       COALESCE(SUM(neutral), 0)  AS u, COALESCE(SUM(score_sum), 0) AS s
+                FROM sentiment_buckets
+                """
+            ).fetchone()
+        pos, neg, neu = int(row["p"]), int(row["n"]), int(row["u"])
+        total = pos + neg + neu
+        return {
+            "total": total,
+            "counts": {"positive": pos, "negative": neg, "neutral": neu},
+            "percentages": {
+                "positive": _percent(pos, total),
+                "negative": _percent(neg, total),
+                "neutral": _percent(neu, total),
+            },
+            "average_score": round(row["s"] / total, 4) if total else None,
+        }
+
+    def trends(self, interval: str = "hour", limit: int = 24, now: float | None = None) -> dict:
+        """
+        Counts per time slot for the last `limit` slots (the current slot included).
+        Slots with no messages are returned with zeros so the chart line is continuous.
+        """
+        if interval not in INTERVALS:
+            raise ValueError(f"interval must be one of {sorted(INTERVALS)}")
+        limit = max(1, min(int(limit), 500))
+        step = INTERVALS[interval]
+        now_ts = int(now if now is not None else time.time())
+        last = now_ts - now_ts % step
+        first = last - (limit - 1) * step
+
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT (bucket_ts / ?) * ? AS slot,
+                       SUM(positive) AS p, SUM(negative) AS n, SUM(neutral) AS u, SUM(score_sum) AS s
+                FROM sentiment_buckets
+                WHERE bucket_ts >= ? AND bucket_ts < ?
+                GROUP BY slot
+                ORDER BY slot
+                """,
+                (step, step, first, last + step),
+            ).fetchall()
+        by_slot = {int(r["slot"]): r for r in rows}
+
+        points = []
+        for i in range(limit):
+            slot = first + i * step
+            r = by_slot.get(slot)
+            pos, neg, neu = (int(r["p"]), int(r["n"]), int(r["u"])) if r else (0, 0, 0)
+            total = pos + neg + neu
+            points.append(
+                {
+                    "bucket": _iso(slot),
+                    "positive": pos,
+                    "negative": neg,
+                    "neutral": neu,
+                    "total": total,
+                    "average_score": round(r["s"] / total, 4) if r and total else None,
+                }
+            )
+        return {"interval": interval, "limit": limit, "points": points}

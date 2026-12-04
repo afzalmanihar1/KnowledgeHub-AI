@@ -8,6 +8,8 @@ Endpoints
     POST   /api/upload             -> upload and index a PDF
     DELETE /api/documents/{id}     -> remove a PDF
     POST   /api/chat               -> ask a question (RAG when PDFs are present)
+    GET    /api/sentiment/summary  -> sentiment totals, counts and percentages
+    GET    /api/sentiment/trends   -> sentiment counts over time
 
 Run with:  python app.py
 """
@@ -28,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from openai import APIConnectionError, APIStatusError, AuthenticationError, OpenAI, RateLimitError
 from pydantic import BaseModel, Field
 
+import sentiment
 from rag import DocumentStore, PDFError
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -84,6 +87,8 @@ def get_client() -> OpenAI:
 
 
 store = DocumentStore(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+# Anonymous sentiment counters (no message text, no user ids). Path can be changed in .env.
+sentiment_store = sentiment.SentimentStore(os.getenv("SENTIMENT_DB_PATH", str(BASE_DIR / "sentiment.db")))
 
 # --------------------------------------------------------------------------- #
 # App
@@ -185,6 +190,13 @@ def chat(req: ChatRequest):
     client = get_client()
     history = req.history[-8:]  # keep the prompt small
 
+    # Sentiment of the user's message. It must never be able to break the chat itself.
+    mood = None
+    try:
+        mood = sentiment.analyze(req.message)
+    except Exception:
+        log.exception("Sentiment analysis failed (is vaderSentiment installed?)")
+
     chunks = []
     docs = store.list_documents(req.session_id)
     if req.doc_ids is not None:
@@ -242,7 +254,32 @@ def chat(req: ChatRequest):
             }
         )
 
-    return {"answer": answer, "sources": sources}
+    if mood:
+        try:
+            sentiment_store.record(mood["label"], mood["score"])
+        except Exception:
+            log.exception("Could not store sentiment counts")
+
+    # "sentiment" is a new, optional key; the existing keys are unchanged.
+    return {"answer": answer, "sources": sources, "sentiment": mood}
+
+
+# ---- sentiment analytics ---- #
+
+
+@app.get("/api/sentiment/summary")
+def sentiment_summary():
+    """Totals, counts and percentages of all analysed messages."""
+    return sentiment_store.summary()
+
+
+@app.get("/api/sentiment/trends")
+def sentiment_trends(
+    interval: str = Query("hour", pattern="^(5min|hour|day)$"),
+    limit: int = Query(24, ge=1, le=168),
+):
+    """Sentiment counts per time slot (5min, hour or day) for the last `limit` slots."""
+    return sentiment_store.trends(interval, limit)
 
 
 if __name__ == "__main__":

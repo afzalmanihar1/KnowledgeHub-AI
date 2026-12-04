@@ -19,6 +19,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/sentiment.css" />
 </head>
 <body>
   <div class="app" id="app">
@@ -69,6 +70,14 @@
       <ul class="doc-list" id="docList"></ul>
       <p class="doc-empty" id="docEmpty">No PDFs yet. Answers will come from the model's general knowledge until you add one.</p>
 
+      <button class="insights-launch" id="insightsBtn" type="button" aria-controls="insights" aria-expanded="false" title="Open Sentiment Insights">
+        <span class="insights-launch-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg>
+        </span>
+        <span class="label">Sentiment Insights</span>
+        <span class="insights-launch-tag">LIVE</span>
+      </button>
+
       <div class="rail-foot">
         <div class="settings-wrap">
           <button class="nav-item" id="settingsBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Settings">
@@ -88,6 +97,55 @@
           </div>
         </div>
       </div>
+    </aside>
+
+    <!-- ============ Sentiment dashboard (left side) ============ -->
+    <aside class="insights" id="insights" aria-label="Sentiment analytics">
+      <div class="ins-head">
+        <div>
+          <h2 class="ins-title">Sentiment insights</h2>
+          <p class="ins-sub">Live from real chat messages</p>
+        </div>
+        <button class="icon-btn ins-close" id="insightsClose" type="button" aria-label="Close sentiment insights">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="ins-total card">
+        <span class="ins-total-label">Total analyzed messages</span>
+        <strong class="ins-total-num" id="sentTotal">0</strong>
+        <span class="ins-avg" id="sentAvg">Average score: n/a</span>
+      </div>
+
+      <div class="ins-stats">
+        <div class="stat pos"><span class="stat-name"><i></i>Positive</span><strong id="statPosCount">0</strong><span class="stat-pct" id="statPosPct">0%</span></div>
+        <div class="stat neg"><span class="stat-name"><i></i>Negative</span><strong id="statNegCount">0</strong><span class="stat-pct" id="statNegPct">0%</span></div>
+        <div class="stat neu"><span class="stat-name"><i></i>Neutral</span><strong id="statNeuCount">0</strong><span class="stat-pct" id="statNeuPct">0%</span></div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-title">Sentiment distribution</div>
+        <div class="chart-box donut-box">
+          <canvas id="sentDonut" aria-label="Doughnut chart of sentiment distribution" role="img"></canvas>
+          <div class="donut-center" id="donutCenter"><strong id="donutMain">No data</strong><span>overall mood</span></div>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-head">
+          <div class="chart-title">Sentiment trend</div>
+          <div class="seg seg-sm" role="group" aria-label="Trend interval" id="trendRange">
+            <button type="button" data-interval="5min" class="on">5 min</button>
+            <button type="button" data-interval="hour">Hourly</button>
+            <button type="button" data-interval="day">Daily</button>
+          </div>
+        </div>
+        <div class="chart-box line-box">
+          <canvas id="sentTrend" aria-label="Line chart of sentiment over time" role="img"></canvas>
+        </div>
+      </div>
+
+      <p class="ins-note" id="insNote">Only sentiment counts are stored. Message text and user identities are never saved.</p>
     </aside>
 
     <!-- ============ Main area ============ -->
@@ -169,6 +227,8 @@
   <div class="scrim" id="scrim" hidden></div>
   <div class="toast" id="toast" role="status" hidden></div>
 
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
   <script src="/static/script.js"></script>
+  <script src="/static/sentiment.js"></script>
 </body>
 </html>

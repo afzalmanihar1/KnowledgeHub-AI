@@ -255,6 +255,7 @@ function addUserMessage(text) {
   div.innerHTML = `<div class="bubble">${escapeHtml(text)}</div>`;
   ensureThread().appendChild(div);
   scrollToBottom();
+  return div;
 }
 
 function addTyping() {
@@ -311,7 +312,7 @@ async function send(textOverride) {
   autosize();
   if (!state.history.length) el.chatTitle.textContent = text.length > 60 ? text.slice(0, 60) + "…" : text;
 
-  addUserMessage(text);
+  const userNode = addUserMessage(text);
   const pending = addTyping();
   setBusy(true);
 
@@ -323,6 +324,7 @@ async function send(textOverride) {
     });
     state.history.push({ role: "user", content: text }, { role: "assistant", content: data.answer });
     fillBotMessage(pending, data.answer, data.sources, text);
+    if (window.KHSentiment) window.KHSentiment.onMessage(userNode, data.sentiment); // badge + dashboard refresh
   } catch (e) {
     fillBotMessage(pending, e.message || "Something went wrong. Try again.", [], text, true);
   } finally {

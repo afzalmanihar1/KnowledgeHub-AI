@@ -28,3 +28,10 @@ Thumbs.db
 
 
 
+
+# Local databases
+*.db
+
+# Local backups
+*-backup-*/
+*-backup.html
